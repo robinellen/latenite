@@ -228,13 +228,13 @@ async function loadState(){
     if(r && r.value) META = JSON.parse(r.value);
   }catch(e){}
   try{
-    const r = await store.get("latenight:movieart:v1");
+    const r = await store.get("latenight:movieart:v2"); // v2: v1 could contain failure-poisoned entries
     if(r && r.value) MART = JSON.parse(r.value);
   }catch(e){}
 }
 async function saveLog(){ try{ await store.set("latenight:log:v1", JSON.stringify(LOG)); }catch(e){} scheduleAutoBackup(); }
 let martSaveTimer=null;
-function saveMart(){ clearTimeout(martSaveTimer); martSaveTimer=setTimeout(async()=>{ try{ await store.set("latenight:movieart:v1", JSON.stringify(MART)); }catch(e){} },1200); }
+function saveMart(){ clearTimeout(martSaveTimer); martSaveTimer=setTimeout(async()=>{ try{ await store.set("latenight:movieart:v2", JSON.stringify(MART)); }catch(e){} },1200); }
 let metaSaveTimer=null;
 function saveMeta(){ clearTimeout(metaSaveTimer); metaSaveTimer=setTimeout(async()=>{ try{ await store.set("latenight:meta:v1", JSON.stringify(META)); }catch(e){} },800); }
 
@@ -379,30 +379,37 @@ function queueMovieArt(name, year){
       let hit = year ? results.find(r=>r.year && Math.abs(r.year-year)<=1 && r.art) : null;
       if(!hit) hit = results.find(r=>r.art && r.name.toLowerCase()===name.toLowerCase());
       if(!hit) hit = results[0] && results[0].art ? results[0] : null;
-      MART[key] = hit ? hit.art : 0;
-    }catch(e){ MART[key] = 0; }
-    artPending.delete(key); saveMart();
-    // refresh any placeholder on screen without a full re-render
-    document.querySelectorAll(`[data-mart="${CSS.escape(key)}"]`).forEach(el=>{
-      if(MART[key]){ const img=document.createElement("img"); img.className="mposter"; img.loading="lazy"; img.src=MART[key]; img.alt=""; el.replaceWith(img); }
-    });
-    await new Promise(r=>setTimeout(r,400));
+      MART[key] = hit ? hit.art : 0; // 0 only after a SUCCESSFUL empty answer
+      saveMart();
+      document.querySelectorAll(`[data-mart="${CSS.escape(key)}"]`).forEach(el=>{
+        if(MART[key]){ const img=document.createElement("img"); img.className="mposter"; img.loading="lazy"; img.src=MART[key]; img.alt=""; el.replaceWith(img); }
+      });
+    }catch(e){ /* rate-limited or offline: leave uncached so it retries another time */ }
+    artPending.delete(key);
+    await new Promise(r=>setTimeout(r,3500)); // iTunes allows ~20 lookups/min — stay under it
   });
 }
 /* ================= toast ================= */
 let toastTimer=null;
-function toast(msg, undoFn){
+function hideToast(){
+  const t=document.getElementById("toast");
+  t.classList.remove("show");
+  t.style.pointerEvents="none"; // never leave an invisible tap-blocker behind
+}
+function toast(msg, actions){
   const t=document.getElementById("toast");
   t.textContent=msg;
-  if(undoFn){
-    const a=document.createElement("a");
-    a.href="#"; a.textContent=" undo"; a.style.color="var(--glow)"; a.style.marginLeft="8px";
-    a.addEventListener("click",e=>{e.preventDefault();undoFn();t.classList.remove("show");});
-    t.appendChild(a);
+  if(actions && actions.length){
+    for(const [label, fn] of actions){
+      const a=document.createElement("a");
+      a.href="#"; a.textContent=" "+label; a.style.color="var(--glow)"; a.style.marginLeft="10px";
+      a.addEventListener("click",e=>{e.preventDefault(); fn(); hideToast();});
+      t.appendChild(a);
+    }
     t.style.pointerEvents="auto";
   } else t.style.pointerEvents="none";
   t.classList.add("show");
-  clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("show"), undoFn?6000:2800);
+  clearTimeout(toastTimer); toastTimer=setTimeout(hideToast, actions&&actions.length?7000:2800);
 }
 
 /* ================= state ================= */
@@ -835,8 +842,8 @@ function renderMovies(){
     <div class="rows">${wrows||'<div class="empty">Nothing matches.</div>'}</div>`;
   const search=document.getElementById("search");
   search.addEventListener("input", e=>{ query=e.target.value.toLowerCase(); renderMovies(); const s=document.getElementById("search"); s.focus(); s.setSelectionRange(s.value.length,s.value.length); });
-  toWatch.slice(0,80).forEach(m=>queueMovieArt(m[0],m[1]));
-  watched.slice(0,80).forEach(m=>queueMovieArt(m[0],m[1]));
+  toWatch.slice(0,12).forEach(m=>queueMovieArt(m[0],m[1]));
+  watched.slice(0,12).forEach(m=>queueMovieArt(m[0],m[1]));
   main.querySelectorAll("[data-mwatch]").forEach(b=>b.addEventListener("click", ()=>{
     LOG.notWatched = LOG.notWatched.filter(x=>x.toLowerCase()!==b.dataset.mwatch.toLowerCase());
     LOG.customToWatch = LOG.customToWatch.filter(m=>String(m[0]).toLowerCase()!==b.dataset.mwatch.toLowerCase());
@@ -849,15 +856,18 @@ function renderMovies(){
     const wasCustomIdx = LOG.moviesWatched.findIndex(m=>String(m[0]).toLowerCase()===key);
     const removedCustom = wasCustomIdx>=0 ? LOG.moviesWatched.splice(wasCustomIdx,1)[0] : null;
     if(!removedCustom) LOG.notWatched.push(name);
-    const wantList = confirm("“"+name+"” removed from watched.\n\nOK = put it on your watchlist (you still want to see it)\nCancel = just remove it");
-    if(wantList && !LOG.customToWatch.some(m=>String(m[0]).toLowerCase()===key)) LOG.customToWatch.unshift([name,yr,run]);
     saveLog(); renderMovies(); updateHeadline();
-    toast("“"+name+"” unmarked"+(wantList?" · added to watchlist":""), ()=>{
-      if(removedCustom) LOG.moviesWatched.unshift(removedCustom);
-      else LOG.notWatched = LOG.notWatched.filter(x=>x!==name);
-      LOG.customToWatch = LOG.customToWatch.filter(m=>String(m[0]).toLowerCase()!==key || !wantList);
-      saveLog(); renderMovies(); updateHeadline();
-    });
+    toast("“"+name+"” unmarked", [
+      ["+ watchlist", ()=>{
+        if(!LOG.customToWatch.some(m=>String(m[0]).toLowerCase()===key)) LOG.customToWatch.unshift([name,yr,run]);
+        saveLog(); renderMovies();
+      }],
+      ["undo", ()=>{
+        if(removedCustom) LOG.moviesWatched.unshift(removedCustom);
+        else LOG.notWatched = LOG.notWatched.filter(x=>x!==name);
+        saveLog(); renderMovies(); updateHeadline();
+      }]
+    ]);
   }));
   main.querySelectorAll("[data-mremove]").forEach(b=>b.addEventListener("click", ()=>{
     LOG.customToWatch = LOG.customToWatch.filter(m=>m[0]!==b.dataset.mremove);
@@ -879,13 +889,14 @@ function renderMovies(){
     mg.addEventListener("click", doSearch);
     document.getElementById("maddq").addEventListener("keydown", e=>{ if(e.key==="Enter") doSearch(); });
   }
-  const addMovie=(name,year,run,seen)=>{
+  const addMovie=(name,year,run,seen,art)=>{
+    if(art){ MART[martKey(name,year)] = art; saveMart(); }
     if(seen){ LOG.moviesWatched.unshift([name, year, todayDays, run||0]); toast("Logged "+name+" ✓"); }
     else { LOG.customToWatch.unshift([name, year, run||0]); toast(name+" added to watchlist ✓"); }
     saveLog(); renderMovies(); updateHeadline();
   };
-  main.querySelectorAll("[data-madd]").forEach(b=>b.addEventListener("click", ()=>{ const r=mAddResults[+b.dataset.madd]; addMovie(r.name,r.year,r.run,false); }));
-  main.querySelectorAll("[data-mseen]").forEach(b=>b.addEventListener("click", ()=>{ const r=mAddResults[+b.dataset.mseen]; addMovie(r.name,r.year,r.run,true); }));
+  main.querySelectorAll("[data-madd]").forEach(b=>b.addEventListener("click", ()=>{ const r=mAddResults[+b.dataset.madd]; addMovie(r.name,r.year,r.run,false,r.art); }));
+  main.querySelectorAll("[data-mseen]").forEach(b=>b.addEventListener("click", ()=>{ const r=mAddResults[+b.dataset.mseen]; addMovie(r.name,r.year,r.run,true,r.art); }));
   main.querySelectorAll("[data-mmanual]").forEach(b=>b.addEventListener("click", ()=>{
     const t=document.getElementById("mmt").value.trim(), y=+document.getElementById("mmy").value||null;
     if(!t){ toast("Enter a movie title"); return; }
