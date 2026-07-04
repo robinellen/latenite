@@ -1081,7 +1081,7 @@ function logCount(){
 }
 function renderFooter(){
   document.getElementById("footer").innerHTML =
-    'rebuilt from your TV Time export · live episode data from <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a> (CC BY-SA)<br>'
+    '<b style="color:var(--glow)">v10 · 2026-07-04</b> · rebuilt from your TV Time export · live episode data from <a href="https://www.tvmaze.com" target="_blank" rel="noopener">TVmaze</a> (CC BY-SA)<br>'
     + 'new watches are saved in this browser · <b>'+logCount()+'</b> logged items since export · '
     + '<a href="#" id="bkExport">download backup</a> · <a href="#" id="bkImport">restore backup</a>'
     + (bkState==="unsupported" ? "" :
